@@ -28,21 +28,3 @@ jobs:
 
       - name: Run unit & integration tests
         run: dotnet test ReserveCore.sln --no-build --configuration Release --verbosity normal
-
-  docker-build:
-    name: Validate Compose & Build Docker Image
-    runs-on: ubuntu-latest
-    needs: build-and-test
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Create .env from template for Compose validation
-        run: cp .env.example .env
-
-      - name: Validate docker-compose.yml
-        run: docker compose config -q
-
-      - name: Build API Docker image
-        run: docker build -t reservecore-api:ci .

@@ -181,4 +181,4 @@ The solution includes **42 unit and HTTP integration tests** covering UTC parsin
 dotnet test
 ```
 
-Every push and pull request to `main` automatically runs the GitHub Actions CI pipeline ([ci.yml](.github/workflows/ci.yml)), verifying `.NET 10` Release build, all automated tests, `docker compose config`, and multi-stage `Dockerfile` build.
+Every push and pull request to `main` automatically runs the GitHub Actions CI pipeline ([ci.yml](.github/workflows/ci.yml)), verifying `.NET 10` Release build and all automated tests.
