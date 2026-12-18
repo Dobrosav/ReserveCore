@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using ReserveCore.Data;
 using ReserveCore.Domain.Entities;
+using ReserveCore.Infrastructure.BackgroundJobs;
 using ReserveCore.Infrastructure.Configuration;
 using ReserveCore.Infrastructure.ExceptionHandling;
 using ReserveCore.Infrastructure.Security;
@@ -111,6 +112,11 @@ builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<ResourceService>();
 builder.Services.AddScoped<BookingService>();
+
+// Background Jobs
+builder.Services.Configure<IdempotencyCleanupOptions>(
+    builder.Configuration.GetSection(IdempotencyCleanupOptions.SectionName));
+builder.Services.AddHostedService<IdempotencyCleanupService>();
 
 var app = builder.Build();
 
