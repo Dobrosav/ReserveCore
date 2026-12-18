@@ -16,4 +16,11 @@
     <PackageReference Include="MySql.EntityFrameworkCore" Version="10.0.12" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Remove="ReserveCore.Tests/**" />
+    <Content Remove="ReserveCore.Tests/**" />
+    <EmbeddedResource Remove="ReserveCore.Tests/**" />
+    <None Remove="ReserveCore.Tests/**" />
+  </ItemGroup>
+
 </Project>

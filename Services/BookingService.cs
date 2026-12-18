@@ -22,6 +22,16 @@ public sealed class BookingService(AppDbContext db)
         Converters = { new JsonStringEnumConverter() }
     };
 
+    public static string GetResourceLockSql(string? providerName)
+    {
+        if (providerName is null || providerName.Contains("MySql", StringComparison.OrdinalIgnoreCase))
+        {
+            return "SELECT Id FROM Resources WHERE Id = @resourceId FOR UPDATE;";
+        }
+
+        return "UPDATE Resources SET RowVersion = RowVersion WHERE Id = @resourceId; SELECT Id FROM Resources WHERE Id = @resourceId;";
+    }
+
     public async Task<BookingCommandResult> CreateBookingAsync(
         int userId,
         string? rawIdempotencyKey,
@@ -97,7 +107,7 @@ public sealed class BookingService(AppDbContext db)
             await using (var lockCmd = connection.CreateCommand())
             {
                 lockCmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
-                lockCmd.CommandText = "SELECT Id FROM Resources WHERE Id = @resourceId FOR UPDATE;";
+                lockCmd.CommandText = GetResourceLockSql(db.Database.ProviderName);
                 var parameter = lockCmd.CreateParameter();
                 parameter.ParameterName = "@resourceId";
                 parameter.Value = request.ResourceId;

@@ -16,3 +16,6 @@ docker-compose*.yml
 *.http
 *.md
 opis.txt
+ReserveCore.Tests
+*.sln
+*.slnx

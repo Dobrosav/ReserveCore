@@ -130,3 +130,5 @@ app.MapControllers();
 await DatabaseInitializer.InitializeAsync(app.Services, app.Logger);
 
 app.Run();
+
+public partial class Program;

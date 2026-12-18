@@ -19,7 +19,14 @@ public static class DatabaseInitializer
                 var configuration = scope.ServiceProvider.GetRequiredService<IConfiguration>();
                 var passwordHasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<User>>();
 
-                await db.Database.MigrateAsync(ct);
+                if (db.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    await db.Database.MigrateAsync(ct);
+                }
+                else
+                {
+                    await db.Database.EnsureCreatedAsync(ct);
+                }
 
                 var hasAdmin = await db.Users.AnyAsync(u => u.Role == UserRole.Admin, ct);
                 if (!hasAdmin)
