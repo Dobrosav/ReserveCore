@@ -195,4 +195,187 @@ public sealed class AdminResourcesAndBookingsTests : IAsyncLifetime
         Assert.NotNull(page2);
         Assert.Single(page2.Items);
     }
+
+    [Fact]
+    public async Task UpdateResource_IfMatchMismatchOrMalformed_Returns400AndWeakETagSucceeds()
+    {
+        ReserveCoreApiFactory.SetBearerToken(_client, _adminToken);
+
+        var createResp = await _client.PostAsJsonAsync(
+            "/api/resources",
+            new CreateResourceRequest(
+                "Court ETag",
+                "TennisCourt",
+                4,
+                25.00m,
+                120,
+                [new CreateAvailabilityRuleRequest(DayOfWeek.Monday, "08:00", "20:00", 60, 180)]));
+        var resource = (await createResp.Content.ReadFromJsonAsync<ResourceResponse>(ReserveCoreApiFactory.JsonOptions))!;
+
+        var payload = new UpdateResourceRequest(
+            "Court ETag Updated",
+            "TennisCourt",
+            4,
+            28.00m,
+            120,
+            RowVersion: 1,
+            [new CreateAvailabilityRuleRequest(DayOfWeek.Monday, "08:00", "20:00", 60, 180)]);
+
+        // If-Match disagrees with payload rowVersion -> 400
+        using (var mismatchReq = new HttpRequestMessage(HttpMethod.Put, $"/api/resources/{resource.Id}")
+        {
+            Content = JsonContent.Create(payload)
+        })
+        {
+            mismatchReq.Headers.TryAddWithoutValidation("If-Match", "\"5\"");
+            var mismatchResp = await _client.SendAsync(mismatchReq);
+            Assert.Equal(HttpStatusCode.BadRequest, mismatchResp.StatusCode);
+            using var doc = JsonDocument.Parse(await mismatchResp.Content.ReadAsStringAsync());
+            Assert.Equal("invalid_row_version", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+
+        // Malformed If-Match -> 400
+        using (var malformedReq = new HttpRequestMessage(HttpMethod.Put, $"/api/resources/{resource.Id}")
+        {
+            Content = JsonContent.Create(payload)
+        })
+        {
+            malformedReq.Headers.TryAddWithoutValidation("If-Match", "\"not-a-number\"");
+            var malformedResp = await _client.SendAsync(malformedReq);
+            Assert.Equal(HttpStatusCode.BadRequest, malformedResp.StatusCode);
+            using var doc = JsonDocument.Parse(await malformedResp.Content.ReadAsStringAsync());
+            Assert.Equal("invalid_row_version", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+
+        // Weak ETag W/"1" matching RowVersion = 1 -> 200 OK, RowVersion becomes 2
+        using (var weakReq = new HttpRequestMessage(HttpMethod.Put, $"/api/resources/{resource.Id}")
+        {
+            Content = JsonContent.Create(payload)
+        })
+        {
+            weakReq.Headers.TryAddWithoutValidation("If-Match", "W/\"1\"");
+            var weakResp = await _client.SendAsync(weakReq);
+            Assert.Equal(HttpStatusCode.OK, weakResp.StatusCode);
+            var updated = (await weakResp.Content.ReadFromJsonAsync<ResourceResponse>(ReserveCoreApiFactory.JsonOptions))!;
+            Assert.Equal(2L, updated.RowVersion);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateAndDeactivateResource_NonExistentId_Returns404ProblemDetails()
+    {
+        ReserveCoreApiFactory.SetBearerToken(_client, _adminToken);
+
+        var payload = new UpdateResourceRequest(
+            "Ghost Resource",
+            "Studio",
+            2,
+            20.00m,
+            120,
+            RowVersion: 1,
+            [new CreateAvailabilityRuleRequest(DayOfWeek.Monday, "08:00", "20:00", 60, 180)]);
+
+        var putResp = await _client.PutAsJsonAsync("/api/resources/99999", payload);
+        Assert.Equal(HttpStatusCode.NotFound, putResp.StatusCode);
+        Assert.Equal("application/problem+json", putResp.Content.Headers.ContentType?.MediaType);
+
+        var deleteResp = await _client.DeleteAsync("/api/resources/99999");
+        Assert.Equal(HttpStatusCode.NotFound, deleteResp.StatusCode);
+        Assert.Equal("application/problem+json", deleteResp.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task GetAdminBookings_InvalidPaginationOrDateRange_Returns400ProblemDetails()
+    {
+        ReserveCoreApiFactory.SetBearerToken(_client, _adminToken);
+
+        foreach (var query in new[] { "page=0&pageSize=10", "page=1&pageSize=0", "page=1&pageSize=101" })
+        {
+            var resp = await _client.GetAsync($"/api/bookings?{query}");
+            Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            Assert.Equal("invalid_pagination", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+
+        // Inverted from >= to -> 400 invalid_time_range
+        var invertedResp = await _client.GetAsync(
+            "/api/bookings?from=2026-12-22T12:00:00Z&to=2026-12-22T10:00:00Z");
+        Assert.Equal(HttpStatusCode.BadRequest, invertedResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await invertedResp.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("invalid_time_range", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+
+        // Missing UTC offset -> 400 invalid_time_range
+        var localTimeResp = await _client.GetAsync(
+            "/api/bookings?from=2026-12-22T10:00:00");
+        Assert.Equal(HttpStatusCode.BadRequest, localTimeResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await localTimeResp.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("invalid_time_range", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task GetAdminBookings_FiltersByUtcFromToAndUserId()
+    {
+        ReserveCoreApiFactory.SetBearerToken(_client, _adminToken);
+        var createResp = await _client.PostAsJsonAsync(
+            "/api/resources",
+            new CreateResourceRequest(
+                "Filter Room",
+                "ConferenceRoom",
+                6,
+                50.00m,
+                120,
+                [new CreateAvailabilityRuleRequest(DayOfWeek.Wednesday, "08:00", "20:00", 60, 180)]));
+        var resource = (await createResp.Content.ReadFromJsonAsync<ResourceResponse>(ReserveCoreApiFactory.JsonOptions))!;
+
+        var secondUser = await _factory.RegisterUserAsync(_client, "second@example.com", fullName: "Second User");
+        var wednesday = ReserveCoreApiFactory.GetFutureDate(DayOfWeek.Wednesday, minDaysAhead: 10);
+
+        // User 1 books 09:00-10:00Z
+        ReserveCoreApiFactory.SetBearerToken(_client, _userToken);
+        using (var req1 = new HttpRequestMessage(HttpMethod.Post, "/api/bookings")
+        {
+            Content = JsonContent.Create(new CreateBookingRequest(
+                resource.Id,
+                $"{wednesday:yyyy-MM-dd}T09:00:00Z",
+                $"{wednesday:yyyy-MM-dd}T10:00:00Z"))
+        })
+        {
+            req1.Headers.Add("Idempotency-Key", "filter-u1-0900");
+            Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(req1)).StatusCode);
+        }
+
+        // User 2 books 13:00-14:00Z and 16:00-17:00Z
+        ReserveCoreApiFactory.SetBearerToken(_client, secondUser.Token);
+        foreach (var hour in new[] { 13, 16 })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "/api/bookings")
+            {
+                Content = JsonContent.Create(new CreateBookingRequest(
+                    resource.Id,
+                    $"{wednesday:yyyy-MM-dd}T{hour:D2}:00:00Z",
+                    $"{wednesday:yyyy-MM-dd}T{hour + 1:D2}:00:00Z"))
+            };
+            req.Headers.Add("Idempotency-Key", $"filter-u2-{hour:D2}00");
+            Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(req)).StatusCode);
+        }
+
+        // Admin filters by secondUser.User.Id + window [12:00Z, 15:00Z) -> must return only the 13:00-14:00Z booking
+        ReserveCoreApiFactory.SetBearerToken(_client, _adminToken);
+        var from = Uri.EscapeDataString($"{wednesday:yyyy-MM-dd}T12:00:00Z");
+        var to = Uri.EscapeDataString($"{wednesday:yyyy-MM-dd}T15:00:00Z");
+
+        var filtered = await _client.GetFromJsonAsync<PagedResponse<AdminBookingResponse>>(
+            $"/api/bookings?userId={secondUser.User.Id}&from={from}&to={to}",
+            ReserveCoreApiFactory.JsonOptions);
+
+        Assert.NotNull(filtered);
+        Assert.Equal(1, filtered.TotalCount);
+        Assert.Single(filtered.Items);
+        Assert.Equal("second@example.com", filtered.Items[0].UserEmail);
+        Assert.Equal(new DateTime(wednesday.Year, wednesday.Month, wednesday.Day, 13, 0, 0, DateTimeKind.Utc), filtered.Items[0].StartUtc);
+    }
 }

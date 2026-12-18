@@ -51,7 +51,7 @@ A centralized `IExceptionHandler` (`GlobalExceptionHandler`) maps domain and per
 - **Authentication:** JWT Bearer (`HMAC-SHA256`) with Role-Based Access Control (`User`, `Admin`) and `PasswordHasher<User>`
 - **API Docs:** Native `.NET 10` OpenAPI + **Scalar** interactive API Reference (`/scalar/v1`) with JWT Bearer auth
 - **Containerization & CI:** Multi-stage `Dockerfile` (non-root), `docker-compose.yml` with persistent volume, and GitHub Actions CI (`.github/workflows/ci.yml`)
-- **Testing:** xUnit + `WebApplicationFactory<Program>` + isolated relational SQLite integration tests (38 tests)
+- **Testing:** xUnit + `WebApplicationFactory<Program>` + isolated relational SQLite integration tests (42 tests)
 
 ```text
 ReserveCore/
@@ -62,7 +62,7 @@ ReserveCore/
 ├── Infrastructure/       # GlobalExceptionHandler, UTC helpers, JWT, OpenAPI, cleanup job, .env loader
 ├── Migrations/           # EF Core MySQL migrations
 ├── Services/             # AuthService, ResourceService, BookingService, AvailabilityCalculator
-├── ReserveCore.Tests/    # Unit & full HTTP integration tests (38 tests)
+├── ReserveCore.Tests/    # Unit & full HTTP integration tests (42 tests)
 ├── .github/workflows/    # GitHub Actions CI pipeline (build, test, Docker build)
 ├── Dockerfile
 ├── docker-compose.yml
@@ -175,7 +175,7 @@ A full set of ready-to-run requests is also available in [ReserveCore.http](Rese
 
 ## Running Tests & CI
 
-The solution includes **38 unit and HTTP integration tests** covering UTC parsing, dynamic slot calculation, MySQL `FOR UPDATE` lock SQL, expired idempotency key batch cleanup, RBAC, `RowVersion`/`ETag` resource updates, resource deactivation guards, paginated admin booking queries, Scalar/OpenAPI spec generation, half-open intervals, `Idempotency-Key` replay (`201`) and mismatch (`422`), parallel double-booking prevention (`1 × 201` vs `5 × 409`), and cancellation deadline enforcement (`409`).
+The solution includes **42 unit and HTTP integration tests** covering UTC parsing, dynamic slot calculation, MySQL `FOR UPDATE` lock SQL, expired idempotency key batch cleanup, RBAC, `RowVersion`/`ETag` resource updates, resource deactivation guards, paginated admin booking queries, Scalar/OpenAPI spec generation, half-open intervals, `Idempotency-Key` replay (`201`) and mismatch (`422`), parallel double-booking prevention (`1 × 201` vs `5 × 409`), and cancellation deadline enforcement (`409`).
 
 ```bash
 dotnet test
