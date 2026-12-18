@@ -21,6 +21,7 @@ Locking the parent `Resources` row serializes concurrent writes strictly for tha
 If a client loses connectivity before receiving a response and retries the same `POST /api/bookings` request with the same `Idempotency-Key` header, the API does not create a duplicate booking or return a false `409 Conflict`. Instead, it looks up the SHA-256 request hash in `IdempotencyKeys`:
 - **Same key + same payload:** Replays the original saved `201 Created` JSON response (with header `X-Idempotency-Replayed: true`).
 - **Same key + different payload:** Returns `422 Unprocessable Entity` (`ProblemDetails`).
+- **Automatic Cleanup:** `IdempotencyCleanupService` (`BackgroundService` using `PeriodicTimer`) periodically purges expired `IdempotencyKeys` in configurable batches so the table stays bounded.
 
 ### 3. Strict UTC Standard & Half-Open Intervals `[StartUtc, EndUtc)`
 - All timestamps are validated to include explicit UTC (`Z`) or timezone offset on ingress and stored in MySQL as UTC `DATETIME(6)`.
@@ -48,8 +49,9 @@ A centralized `IExceptionHandler` (`GlobalExceptionHandler`) maps domain and per
 - **Runtime:** .NET 10 / ASP.NET Core Web API
 - **Database:** MySQL 8.4 (InnoDB, `UTC`, `utf8mb4`) with Entity Framework Core 10 (`MySql.EntityFrameworkCore`)
 - **Authentication:** JWT Bearer (`HMAC-SHA256`) with Role-Based Access Control (`User`, `Admin`) and `PasswordHasher<User>`
-- **Containerization:** Multi-stage `Dockerfile` (non-root) + `docker-compose.yml` with persistent named volume
-- **Testing:** xUnit + `WebApplicationFactory<Program>` + isolated relational SQLite integration tests
+- **API Docs:** Native `.NET 10` OpenAPI + **Scalar** interactive API Reference (`/scalar/v1`) with JWT Bearer auth
+- **Containerization & CI:** Multi-stage `Dockerfile` (non-root), `docker-compose.yml` with persistent volume, and GitHub Actions CI (`.github/workflows/ci.yml`)
+- **Testing:** xUnit + `WebApplicationFactory<Program>` + isolated relational SQLite integration tests (38 tests)
 
 ```text
 ReserveCore/
@@ -57,10 +59,11 @@ ReserveCore/
 ├── Data/                 # AppDbContext, EF design-time factory, DB initializer/seeder
 ├── Domain/               # Entities, enums, and domain exception hierarchy
 ├── DTOs/                 # Request and response contracts
-├── Infrastructure/       # GlobalExceptionHandler, UTC helpers, JWT, .env loader
+├── Infrastructure/       # GlobalExceptionHandler, UTC helpers, JWT, OpenAPI, cleanup job, .env loader
 ├── Migrations/           # EF Core MySQL migrations
 ├── Services/             # AuthService, ResourceService, BookingService, AvailabilityCalculator
-├── ReserveCore.Tests/    # Unit & full HTTP integration tests (32 tests)
+├── ReserveCore.Tests/    # Unit & full HTTP integration tests (38 tests)
+├── .github/workflows/    # GitHub Actions CI pipeline (build, test, Docker build)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── ReserveCore.http      # Ready-to-use HTTP request collection
@@ -114,6 +117,7 @@ docker compose down
 ```
 
 - **API Base URL:** `http://localhost:8080`
+- **Interactive Scalar API UI (Development):** `http://localhost:8080/scalar/v1`
 - **Health Check:** `GET http://localhost:8080/health`
 - **OpenAPI Spec (Development):** `GET http://localhost:8080/openapi/v1.json`
 
@@ -141,10 +145,13 @@ When running locally via `dotnet run`, the default HTTP URL is `http://localhost
 | `POST` | `/api/auth/register` | Public | Register a new `User` account and return a JWT |
 | `POST` | `/api/auth/login` | Public | Authenticate (`User` or `Admin`) and return a JWT |
 | `POST` | `/api/resources` | `Admin` | Create a resource and its `AvailabilityRules` |
+| `PUT` | `/api/resources/{id}` | `Admin` | Update a resource & rules with `RowVersion` / `If-Match` optimistic concurrency (`409` on stale version) |
+| `DELETE` | `/api/resources/{id}` | `Admin` | Soft-deactivate a resource (`IsActive = false`, blocked with `409` if upcoming confirmed bookings exist) |
 | `GET` | `/api/resources` | Public | List active resources (or filter free resources via `?from=...&to=...&type=...&minCapacity=...`) |
-| `GET` | `/api/resources/{id}` | Public | Get details and operating rules for a single resource |
+| `GET` | `/api/resources/{id}` | Public | Get details and operating rules for a single resource (returns `ETag` with `RowVersion`) |
 | `GET` | `/api/resources/{id}/slots?date=YYYY-MM-DD` | Public | Dynamically compute free windows and bookable slots for a given UTC date |
 | `POST` | `/api/bookings` | `User` / `Admin` | Create a booking (**requires `Idempotency-Key` header**) |
+| `GET` | `/api/bookings` | `Admin` | Paginated admin list of all bookings with `resourceId`, `userId`, `status`, `from`, `to` filters |
 | `GET` | `/api/bookings/me` | `User` / `Admin` | List the authenticated user's bookings (optional `?status=Confirmed\|Cancelled`) |
 | `PATCH` | `/api/bookings/{id}/cancel` | Owner / `Admin` | Cancel a booking if within the resource's cancellation deadline |
 
@@ -166,10 +173,12 @@ A full set of ready-to-run requests is also available in [ReserveCore.http](Rese
 
 ---
 
-## Running Tests
+## Running Tests & CI
 
-The solution includes **32 unit and HTTP integration tests** covering UTC parsing, dynamic slot calculation, MySQL `FOR UPDATE` lock SQL, RBAC, half-open intervals, `Idempotency-Key` replay (`201`) and mismatch (`422`), parallel double-booking prevention (`1 × 201` vs `5 × 409`), and cancellation deadline enforcement (`409`).
+The solution includes **38 unit and HTTP integration tests** covering UTC parsing, dynamic slot calculation, MySQL `FOR UPDATE` lock SQL, expired idempotency key batch cleanup, RBAC, `RowVersion`/`ETag` resource updates, resource deactivation guards, paginated admin booking queries, Scalar/OpenAPI spec generation, half-open intervals, `Idempotency-Key` replay (`201`) and mismatch (`422`), parallel double-booking prevention (`1 × 201` vs `5 × 409`), and cancellation deadline enforcement (`409`).
 
 ```bash
 dotnet test
 ```
+
+Every push and pull request to `main` automatically runs the GitHub Actions CI pipeline ([ci.yml](.github/workflows/ci.yml)), verifying `.NET 10` Release build, all automated tests, `docker compose config`, and multi-stage `Dockerfile` build.
