@@ -1,0 +1,124 @@
+# Docker Compose default port is 8080 (use http://localhost:5287 when running locally via `dotnet run`)
+@ReserveCore_HostAddress = http://localhost:8080
+@AdminPassword = REPLACE_WITH_SEED_ADMIN_PASSWORD
+@UserPassword = REPLACE_WITH_USER_PASSWORD
+@AdminToken = REPLACE_WITH_ADMIN_JWT
+@UserToken = REPLACE_WITH_USER_JWT
+
+### 0. Health check
+GET {{ReserveCore_HostAddress}}/health
+Accept: text/plain
+
+### 1. Login as seeded Admin
+POST {{ReserveCore_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@reservecore.local",
+  "password": "{{AdminPassword}}"
+}
+
+### 2. Register a regular User
+POST {{ReserveCore_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "marko@example.com",
+  "password": "{{UserPassword}}",
+  "fullName": "Marko Markovic"
+}
+
+### 3. Create a Resource with AvailabilityRules (Admin only)
+POST {{ReserveCore_HostAddress}}/api/resources
+Authorization: Bearer {{AdminToken}}
+Content-Type: application/json
+
+{
+  "name": "Teniski teren 1",
+  "type": "TennisCourt",
+  "capacity": 4,
+  "pricePerHour": 25.00,
+  "cancellationDeadlineMinutes": 120,
+  "availabilityRules": [
+    {
+      "dayOfWeek": "Monday",
+      "openTimeUtc": "08:00",
+      "closeTimeUtc": "22:00",
+      "minDurationMinutes": 60,
+      "maxDurationMinutes": 180
+    },
+    {
+      "dayOfWeek": "Tuesday",
+      "openTimeUtc": "08:00",
+      "closeTimeUtc": "22:00",
+      "minDurationMinutes": 60,
+      "maxDurationMinutes": 180
+    }
+  ]
+}
+
+### 4. Search resources free in a requested UTC interval
+GET {{ReserveCore_HostAddress}}/api/resources?from=2026-12-21T10:00:00Z&to=2026-12-21T11:00:00Z
+Accept: application/json
+
+### 5. Get dynamic free windows & bookable slots for a resource on a given day
+GET {{ReserveCore_HostAddress}}/api/resources/1/slots?date=2026-12-21
+Accept: application/json
+
+### 6. Create Booking [10:00, 11:00) with Idempotency-Key
+POST {{ReserveCore_HostAddress}}/api/bookings
+Authorization: Bearer {{UserToken}}
+Idempotency-Key: booking-2026-12-21-1000-v1
+Content-Type: application/json
+
+{
+  "resourceId": 1,
+  "startUtc": "2026-12-21T10:00:00Z",
+  "endUtc": "2026-12-21T11:00:00Z"
+}
+
+### 7. Replay identical Booking with same Idempotency-Key (returns cached 201, no duplicate, no 409)
+POST {{ReserveCore_HostAddress}}/api/bookings
+Authorization: Bearer {{UserToken}}
+Idempotency-Key: booking-2026-12-21-1000-v1
+Content-Type: application/json
+
+{
+  "resourceId": 1,
+  "startUtc": "2026-12-21T10:00:00Z",
+  "endUtc": "2026-12-21T11:00:00Z"
+}
+
+### 8. Reuse same Idempotency-Key with DIFFERENT payload (returns 422 Unprocessable Entity)
+POST {{ReserveCore_HostAddress}}/api/bookings
+Authorization: Bearer {{UserToken}}
+Idempotency-Key: booking-2026-12-21-1000-v1
+Content-Type: application/json
+
+{
+  "resourceId": 1,
+  "startUtc": "2026-12-21T11:00:00Z",
+  "endUtc": "2026-12-21T12:00:00Z"
+}
+
+### 9. Create back-to-back Booking [11:00, 12:00) (allowed because intervals are half-open)
+POST {{ReserveCore_HostAddress}}/api/bookings
+Authorization: Bearer {{UserToken}}
+Idempotency-Key: booking-2026-12-21-1100-v1
+Content-Type: application/json
+
+{
+  "resourceId": 1,
+  "startUtc": "2026-12-21T11:00:00Z",
+  "endUtc": "2026-12-21T12:00:00Z"
+}
+
+### 10. List my bookings
+GET {{ReserveCore_HostAddress}}/api/bookings/me
+Authorization: Bearer {{UserToken}}
+Accept: application/json
+
+### 11. Cancel a booking
+PATCH {{ReserveCore_HostAddress}}/api/bookings/1/cancel
+Authorization: Bearer {{UserToken}}
+Accept: application/json

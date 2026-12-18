@@ -1,0 +1,62 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: reservecore-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set in .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-reservecore}
+      MYSQL_USER: ${MYSQL_USER:-reservecore_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in .env}
+      TZ: UTC
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+00:00
+    volumes:
+      - reservecore_mysql_data:/var/lib/mysql
+    networks:
+      - reservecore-net
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: reservecore-api:latest
+    container_name: reservecore-api
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_HTTP_PORTS: "8080"
+      TZ: UTC
+      ConnectionStrings__DefaultConnection: "Server=mysql;Port=3306;Database=${MYSQL_DATABASE:-reservecore};Uid=${MYSQL_USER:-reservecore_user};Pwd=${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in .env};SslMode=Preferred;AllowPublicKeyRetrieval=True;"
+      Jwt__Issuer: ${JWT_ISSUER:-ReserveCore}
+      Jwt__Audience: ${JWT_AUDIENCE:-ReserveCoreClients}
+      Jwt__Key: ${JWT_KEY:?JWT_KEY must be set in .env}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-120}
+      SeedAdmin__Email: ${SEED_ADMIN_EMAIL:-admin@reservecore.local}
+      SeedAdmin__Password: ${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD must be set in .env}
+      SeedAdmin__FullName: ${SEED_ADMIN_FULLNAME:-System Administrator}
+    ports:
+      - "${API_PORT:-8080}:8080"
+    networks:
+      - reservecore-net
+
+networks:
+  reservecore-net:
+    name: reservecore-net
+
+volumes:
+  reservecore_mysql_data:
+    name: reservecore_mysql_data
