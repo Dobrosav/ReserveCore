@@ -11,8 +11,10 @@ using ReserveCore.Domain.Entities;
 using ReserveCore.Infrastructure.BackgroundJobs;
 using ReserveCore.Infrastructure.Configuration;
 using ReserveCore.Infrastructure.ExceptionHandling;
+using ReserveCore.Infrastructure.OpenApi;
 using ReserveCore.Infrastructure.Security;
 using ReserveCore.Services;
+using Scalar.AspNetCore;
 
 DotEnvLoader.LoadFromFile();
 
@@ -29,7 +31,10 @@ builder.Services.AddControllers()
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
     });
 
-builder.Services.AddOpenApi();
+builder.Services.AddOpenApi(options =>
+{
+    options.AddDocumentTransformer<ReserveCoreOpenApiTransformer>();
+});
 
 // MySQL EF Core DbContext
 var connectionString = DotEnvLoader.BuildConnectionStringFromEnv(builder.Configuration);
@@ -125,6 +130,10 @@ app.UseExceptionHandler();
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
+    app.MapScalarApiReference(options =>
+    {
+        options.WithTitle("ReserveCore API Reference");
+    });
 }
 
 app.UseAuthentication();
