@@ -15,6 +15,15 @@ public sealed record CreateResourceRequest(
     int? CancellationDeadlineMinutes,
     IReadOnlyList<CreateAvailabilityRuleRequest> AvailabilityRules);
 
+public sealed record UpdateResourceRequest(
+    string Name,
+    string Type,
+    int Capacity,
+    decimal PricePerHour,
+    int CancellationDeadlineMinutes,
+    long RowVersion,
+    IReadOnlyList<CreateAvailabilityRuleRequest> AvailabilityRules);
+
 public sealed record AvailabilityRuleResponse(
     int Id,
     DayOfWeek DayOfWeek,

@@ -35,6 +35,23 @@ public sealed class BookingsController(BookingService bookingService) : Controll
         };
     }
 
+    [HttpGet]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(PagedResponse<AdminBookingResponse>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResponse<AdminBookingResponse>>> GetAllForAdmin(
+        [FromQuery] int? resourceId,
+        [FromQuery] int? userId,
+        [FromQuery] BookingStatus? status,
+        [FromQuery] string? from,
+        [FromQuery] string? to,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        var result = await bookingService.GetAdminBookingsAsync(resourceId, userId, status, from, to, page, pageSize, ct);
+        return Ok(result);
+    }
+
     [HttpGet("me")]
     [ProducesResponseType(typeof(IReadOnlyList<BookingResponse>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<BookingResponse>>> GetMyBookings(

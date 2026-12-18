@@ -122,3 +122,36 @@ Accept: application/json
 PATCH {{ReserveCore_HostAddress}}/api/bookings/1/cancel
 Authorization: Bearer {{UserToken}}
 Accept: application/json
+
+### 12. Update Resource with RowVersion concurrency check (Admin only)
+PUT {{ReserveCore_HostAddress}}/api/resources/1
+Authorization: Bearer {{AdminToken}}
+If-Match: "1"
+Content-Type: application/json
+
+{
+  "name": "Teniski teren 1 (Renoviran)",
+  "type": "TennisCourt",
+  "capacity": 4,
+  "pricePerHour": 30.00,
+  "cancellationDeadlineMinutes": 120,
+  "rowVersion": 1,
+  "availabilityRules": [
+    {
+      "dayOfWeek": "Monday",
+      "openTimeUtc": "07:00",
+      "closeTimeUtc": "22:00",
+      "minDurationMinutes": 60,
+      "maxDurationMinutes": 180
+    }
+  ]
+}
+
+### 13. Admin paginated bookings list with filters
+GET {{ReserveCore_HostAddress}}/api/bookings?page=1&pageSize=20&status=Confirmed
+Authorization: Bearer {{AdminToken}}
+Accept: application/json
+
+### 14. Soft-delete / deactivate Resource (Admin only)
+DELETE {{ReserveCore_HostAddress}}/api/resources/1
+Authorization: Bearer {{AdminToken}}

@@ -12,93 +12,14 @@ public sealed class ResourceService(AppDbContext db)
 {
     public async Task<ResourceResponse> CreateAsync(CreateResourceRequest request, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 150)
-        {
-            throw new BadRequestDomainException("Resource name is required and must be at most 150 characters.");
-        }
-
-        if (string.IsNullOrWhiteSpace(request.Type) || request.Type.Trim().Length > 100)
-        {
-            throw new BadRequestDomainException("Resource type is required and must be at most 100 characters.");
-        }
-
-        if (request.Capacity < 1)
-        {
-            throw new BadRequestDomainException("Capacity must be at least 1.");
-        }
-
-        if (request.PricePerHour < 0)
-        {
-            throw new BadRequestDomainException("PricePerHour cannot be negative.");
-        }
-
         var cancellationDeadline = request.CancellationDeadlineMinutes ?? 120;
-        if (cancellationDeadline < 0)
-        {
-            throw new BadRequestDomainException("CancellationDeadlineMinutes cannot be negative.");
-        }
-
-        var rules = new List<AvailabilityRule>();
-        if (request.AvailabilityRules is not null)
-        {
-            foreach (var ruleDto in request.AvailabilityRules)
-            {
-                if (!Enum.IsDefined(ruleDto.DayOfWeek))
-                {
-                    throw new BadRequestDomainException($"Invalid DayOfWeek value: {ruleDto.DayOfWeek}.");
-                }
-
-                var openTime = UtcTimeHelper.ParseTimeOfDay(ruleDto.OpenTimeUtc, "openTimeUtc");
-                var closeTime = UtcTimeHelper.ParseTimeOfDay(ruleDto.CloseTimeUtc, "closeTimeUtc");
-
-                if (openTime >= closeTime)
-                {
-                    throw new BadRequestDomainException(
-                        $"openTimeUtc ({ruleDto.OpenTimeUtc}) must be strictly earlier than closeTimeUtc ({ruleDto.CloseTimeUtc}).",
-                        "invalid_time_range");
-                }
-
-                if (ruleDto.MinDurationMinutes <= 0)
-                {
-                    throw new BadRequestDomainException("minDurationMinutes must be greater than 0.", "invalid_time_range");
-                }
-
-                if (ruleDto.MaxDurationMinutes < ruleDto.MinDurationMinutes)
-                {
-                    throw new BadRequestDomainException("maxDurationMinutes must be greater than or equal to minDurationMinutes.", "invalid_time_range");
-                }
-
-                if ((closeTime - openTime).TotalMinutes < ruleDto.MinDurationMinutes)
-                {
-                    throw new BadRequestDomainException(
-                        "Operating window (closeTimeUtc - openTimeUtc) cannot be shorter than minDurationMinutes.",
-                        "invalid_time_range");
-                }
-
-                rules.Add(new AvailabilityRule
-                {
-                    DayOfWeek = ruleDto.DayOfWeek,
-                    OpenTimeUtc = openTime,
-                    CloseTimeUtc = closeTime,
-                    MinDurationMinutes = ruleDto.MinDurationMinutes,
-                    MaxDurationMinutes = ruleDto.MaxDurationMinutes
-                });
-            }
-
-            foreach (var dayGroup in rules.GroupBy(r => r.DayOfWeek))
-            {
-                var ordered = dayGroup.OrderBy(r => r.OpenTimeUtc).ToList();
-                for (var i = 1; i < ordered.Count; i++)
-                {
-                    if (ordered[i].OpenTimeUtc < ordered[i - 1].CloseTimeUtc)
-                    {
-                        throw new BadRequestDomainException(
-                            $"Overlapping availability rules detected for {dayGroup.Key}.",
-                            "invalid_time_range");
-                    }
-                }
-            }
-        }
+        var rules = ValidateAndBuildRules(
+            request.Name,
+            request.Type,
+            request.Capacity,
+            request.PricePerHour,
+            cancellationDeadline,
+            request.AvailabilityRules);
 
         var resource = new Resource
         {
@@ -117,6 +38,101 @@ public sealed class ResourceService(AppDbContext db)
         await db.SaveChangesAsync(ct);
 
         return ToDto(resource);
+    }
+
+    public async Task<ResourceResponse> UpdateAsync(
+        int id,
+        UpdateResourceRequest request,
+        long? ifMatchVersion,
+        CancellationToken ct)
+    {
+        if (ifMatchVersion.HasValue && ifMatchVersion.Value != request.RowVersion)
+        {
+            throw new BadRequestDomainException(
+                "If-Match header value does not match payload rowVersion.",
+                "invalid_row_version");
+        }
+
+        if (request.RowVersion < 1)
+        {
+            throw new BadRequestDomainException("rowVersion must be a positive integer.", "invalid_row_version");
+        }
+
+        var newRules = ValidateAndBuildRules(
+            request.Name,
+            request.Type,
+            request.Capacity,
+            request.PricePerHour,
+            request.CancellationDeadlineMinutes,
+            request.AvailabilityRules);
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var resource = await db.Resources
+            .Include(r => r.AvailabilityRules)
+            .SingleOrDefaultAsync(r => r.Id == id && r.IsActive, ct);
+
+        if (resource is null)
+        {
+            throw new NotFoundDomainException($"Resource with ID {id} was not found.");
+        }
+
+        if (resource.RowVersion != request.RowVersion)
+        {
+            throw new ConflictDomainException(
+                $"Concurrency conflict: expected RowVersion {request.RowVersion}, but current RowVersion is {resource.RowVersion}.",
+                "concurrency_conflict");
+        }
+
+        resource.Name = request.Name.Trim();
+        resource.Type = request.Type.Trim();
+        resource.Capacity = request.Capacity;
+        resource.PricePerHour = Math.Round(request.PricePerHour, 2, MidpointRounding.AwayFromZero);
+        resource.CancellationDeadlineMinutes = request.CancellationDeadlineMinutes;
+
+        db.Entry(resource).Property(r => r.RowVersion).OriginalValue = request.RowVersion;
+        resource.RowVersion = request.RowVersion + 1;
+
+        db.AvailabilityRules.RemoveRange(resource.AvailabilityRules);
+        resource.AvailabilityRules.Clear();
+        foreach (var rule in newRules)
+        {
+            resource.AvailabilityRules.Add(rule);
+        }
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return ToDto(resource);
+    }
+
+    public async Task DeactivateAsync(int id, CancellationToken ct)
+    {
+        var resource = await db.Resources
+            .SingleOrDefaultAsync(r => r.Id == id && r.IsActive, ct);
+
+        if (resource is null)
+        {
+            throw new NotFoundDomainException($"Resource with ID {id} was not found.");
+        }
+
+        var utcNow = UtcTimeHelper.UtcNowMicroseconds();
+        var hasUpcomingBookings = await db.Bookings.AnyAsync(b =>
+            b.ResourceId == id &&
+            b.Status == BookingStatus.Confirmed &&
+            b.EndUtc > utcNow, ct);
+
+        if (hasUpcomingBookings)
+        {
+            throw new ConflictDomainException(
+                "Cannot deactivate resource while it has upcoming confirmed bookings. Cancel them first.",
+                "resource_has_active_bookings");
+        }
+
+        resource.IsActive = false;
+        resource.RowVersion += 1;
+
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<ResourceResponse> GetByIdAsync(int id, CancellationToken ct)
@@ -261,6 +277,106 @@ public sealed class ResourceService(AppDbContext db)
             resource.PricePerHour,
             freeWindows,
             slots);
+    }
+
+    private static List<AvailabilityRule> ValidateAndBuildRules(
+        string name,
+        string type,
+        int capacity,
+        decimal pricePerHour,
+        int cancellationDeadline,
+        IReadOnlyList<CreateAvailabilityRuleRequest>? ruleDtos)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 150)
+        {
+            throw new BadRequestDomainException("Resource name is required and must be at most 150 characters.");
+        }
+
+        if (string.IsNullOrWhiteSpace(type) || type.Trim().Length > 100)
+        {
+            throw new BadRequestDomainException("Resource type is required and must be at most 100 characters.");
+        }
+
+        if (capacity < 1)
+        {
+            throw new BadRequestDomainException("Capacity must be at least 1.");
+        }
+
+        if (pricePerHour < 0)
+        {
+            throw new BadRequestDomainException("PricePerHour cannot be negative.");
+        }
+
+        if (cancellationDeadline < 0)
+        {
+            throw new BadRequestDomainException("CancellationDeadlineMinutes cannot be negative.");
+        }
+
+        var rules = new List<AvailabilityRule>();
+        if (ruleDtos is null)
+        {
+            return rules;
+        }
+
+        foreach (var ruleDto in ruleDtos)
+        {
+            if (!Enum.IsDefined(ruleDto.DayOfWeek))
+            {
+                throw new BadRequestDomainException($"Invalid DayOfWeek value: {ruleDto.DayOfWeek}.");
+            }
+
+            var openTime = UtcTimeHelper.ParseTimeOfDay(ruleDto.OpenTimeUtc, "openTimeUtc");
+            var closeTime = UtcTimeHelper.ParseTimeOfDay(ruleDto.CloseTimeUtc, "closeTimeUtc");
+
+            if (openTime >= closeTime)
+            {
+                throw new BadRequestDomainException(
+                    $"openTimeUtc ({ruleDto.OpenTimeUtc}) must be strictly earlier than closeTimeUtc ({ruleDto.CloseTimeUtc}).",
+                    "invalid_time_range");
+            }
+
+            if (ruleDto.MinDurationMinutes <= 0)
+            {
+                throw new BadRequestDomainException("minDurationMinutes must be greater than 0.", "invalid_time_range");
+            }
+
+            if (ruleDto.MaxDurationMinutes < ruleDto.MinDurationMinutes)
+            {
+                throw new BadRequestDomainException("maxDurationMinutes must be greater than or equal to minDurationMinutes.", "invalid_time_range");
+            }
+
+            if ((closeTime - openTime).TotalMinutes < ruleDto.MinDurationMinutes)
+            {
+                throw new BadRequestDomainException(
+                    "Operating window (closeTimeUtc - openTimeUtc) cannot be shorter than minDurationMinutes.",
+                    "invalid_time_range");
+            }
+
+            rules.Add(new AvailabilityRule
+            {
+                DayOfWeek = ruleDto.DayOfWeek,
+                OpenTimeUtc = openTime,
+                CloseTimeUtc = closeTime,
+                MinDurationMinutes = ruleDto.MinDurationMinutes,
+                MaxDurationMinutes = ruleDto.MaxDurationMinutes
+            });
+        }
+
+        foreach (var dayGroup in rules.GroupBy(r => r.DayOfWeek))
+        {
+            var ordered = dayGroup.OrderBy(r => r.OpenTimeUtc).ToList();
+            for (var i = 1; i < ordered.Count; i++)
+            {
+                if (ordered[i].OpenTimeUtc < ordered[i - 1].CloseTimeUtc)
+                {
+                    throw new BadRequestDomainException(
+                        $"Overlapping availability rules detected for {dayGroup.Key}.",
+                        "invalid_time_range");
+                }
+            }
+        }
+
+        return rules;
     }
 
     private static ResourceResponse ToDto(Resource resource) => new(

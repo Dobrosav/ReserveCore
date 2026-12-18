@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using ReserveCore.Domain.Exceptions;
 using ReserveCore.DTOs;
 using ReserveCore.Services;
 
@@ -15,7 +16,51 @@ public sealed class ResourcesController(ResourceService resourceService) : Contr
     public async Task<ActionResult<ResourceResponse>> Create([FromBody] CreateResourceRequest request, CancellationToken ct)
     {
         var created = await resourceService.CreateAsync(request, ct);
+        Response.Headers.ETag = $"\"{created.RowVersion}\"";
         return CreatedAtAction(nameof(GetById), new { id = created.Id }, created);
+    }
+
+    [HttpPut("{id:int}")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(ResourceResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ResourceResponse>> Update(
+        int id,
+        [FromHeader(Name = "If-Match")] string? ifMatch,
+        [FromBody] UpdateResourceRequest request,
+        CancellationToken ct)
+    {
+        long? parsedIfMatch = null;
+        if (!string.IsNullOrWhiteSpace(ifMatch))
+        {
+            var cleaned = ifMatch.Trim();
+            if (cleaned.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
+            {
+                cleaned = cleaned[2..].Trim();
+            }
+            cleaned = cleaned.Trim('"');
+
+            if (!long.TryParse(cleaned, out var parsedVersion) || parsedVersion < 1)
+            {
+                throw new BadRequestDomainException(
+                    "If-Match header must be a valid positive integer ETag (e.g., \"1\").",
+                    "invalid_row_version");
+            }
+
+            parsedIfMatch = parsedVersion;
+        }
+
+        var updated = await resourceService.UpdateAsync(id, request, parsedIfMatch, ct);
+        Response.Headers.ETag = $"\"{updated.RowVersion}\"";
+        return Ok(updated);
+    }
+
+    [HttpDelete("{id:int}")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> Deactivate(int id, CancellationToken ct)
+    {
+        await resourceService.DeactivateAsync(id, ct);
+        return NoContent();
     }
 
     [HttpGet]
@@ -38,6 +83,7 @@ public sealed class ResourcesController(ResourceService resourceService) : Contr
     public async Task<ActionResult<ResourceResponse>> GetById(int id, CancellationToken ct)
     {
         var resource = await resourceService.GetByIdAsync(id, ct);
+        Response.Headers.ETag = $"\"{resource.RowVersion}\"";
         return Ok(resource);
     }
 

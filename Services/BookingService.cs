@@ -261,6 +261,112 @@ public sealed class BookingService(AppDbContext db)
         return bookings.Select(b => ToDto(b, b.Resource, utcNow)).ToList();
     }
 
+    public async Task<PagedResponse<AdminBookingResponse>> GetAdminBookingsAsync(
+        int? resourceId,
+        int? userId,
+        BookingStatus? status,
+        string? fromRaw,
+        string? toRaw,
+        int page,
+        int pageSize,
+        CancellationToken ct)
+    {
+        if (page < 1)
+        {
+            throw new BadRequestDomainException("page must be at least 1.", "invalid_pagination");
+        }
+
+        if (pageSize is < 1 or > 100)
+        {
+            throw new BadRequestDomainException("pageSize must be between 1 and 100.", "invalid_pagination");
+        }
+
+        DateTime? fromUtc = null;
+        DateTime? toUtc = null;
+
+        if (!string.IsNullOrWhiteSpace(fromRaw))
+        {
+            fromUtc = UtcTimeHelper.ParseStrictUtc(fromRaw, "from");
+        }
+
+        if (!string.IsNullOrWhiteSpace(toRaw))
+        {
+            toUtc = UtcTimeHelper.ParseStrictUtc(toRaw, "to");
+        }
+
+        if (fromUtc.HasValue && toUtc.HasValue && fromUtc.Value >= toUtc.Value)
+        {
+            throw new BadRequestDomainException("from must be strictly earlier than to.", "invalid_time_range");
+        }
+
+        var utcNow = UtcTimeHelper.UtcNowMicroseconds();
+
+        IQueryable<Booking> query = db.Bookings
+            .AsNoTracking()
+            .Include(b => b.Resource)
+            .Include(b => b.User);
+
+        if (resourceId.HasValue)
+        {
+            query = query.Where(b => b.ResourceId == resourceId.Value);
+        }
+
+        if (userId.HasValue)
+        {
+            query = query.Where(b => b.UserId == userId.Value);
+        }
+
+        if (status.HasValue)
+        {
+            query = query.Where(b => b.Status == status.Value);
+        }
+
+        if (fromUtc.HasValue)
+        {
+            query = query.Where(b => b.EndUtc > fromUtc.Value);
+        }
+
+        if (toUtc.HasValue)
+        {
+            query = query.Where(b => b.StartUtc < toUtc.Value);
+        }
+
+        var totalCount = await query.CountAsync(ct);
+        var totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling(totalCount / (double)pageSize);
+
+        var items = await query
+            .OrderByDescending(b => b.StartUtc)
+            .ThenByDescending(b => b.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(ct);
+
+        var mapped = items.Select(b =>
+        {
+            var startUtc = b.StartUtc.AsUtc();
+            var endUtc = b.EndUtc.AsUtc();
+            var deadlineUtc = startUtc.AddMinutes(-b.Resource.CancellationDeadlineMinutes);
+            return new AdminBookingResponse(
+                b.Id,
+                b.ResourceId,
+                b.Resource.Name,
+                b.Resource.Type,
+                b.UserId,
+                b.User.Email,
+                b.User.FullName,
+                startUtc,
+                endUtc,
+                b.TotalPrice,
+                b.Status,
+                b.CreatedAtUtc.AsUtc(),
+                b.CancelledAtUtc.AsUtc(),
+                deadlineUtc,
+                IsUpcoming: endUtc > utcNow && b.Status == BookingStatus.Confirmed);
+        }).ToList();
+
+        return new PagedResponse<AdminBookingResponse>(mapped, page, pageSize, totalCount, totalPages);
+    }
+
     public async Task<BookingResponse> CancelBookingAsync(
         int bookingId,
         int currentUserId,
